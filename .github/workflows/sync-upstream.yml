@@ -93,15 +93,12 @@ jobs:
         run: |
           set -euo pipefail
           B="${{ steps.up.outputs.branch }}"
-          BEFORE="$(git rev-parse HEAD)"
-          echo "before=$BEFORE" >> "$GITHUB_OUTPUT"
-
+          echo "status=unknown" >> "$GITHUB_OUTPUT"
           if git merge-base --is-ancestor "upstream/$B" HEAD; then
             echo "status=up-to-date" >> "$GITHUB_OUTPUT"
             echo "已包含上游全部提交，无需合并。"
             exit 0
           fi
-
           if git merge --no-edit "upstream/$B"; then
             echo "status=merged" >> "$GITHUB_OUTPUT"
           else
@@ -126,23 +123,20 @@ jobs:
 
       - name: Notify conflict
         if: steps.sync.outputs.status == 'conflict'
+        env:
+          UP_URL: ${{ steps.up.outputs.url }}
+          UP_BRANCH: ${{ steps.up.outputs.branch }}
+          UP_SOURCE: ${{ steps.up.outputs.source }}
         run: |
           set -euo pipefail
           TITLE="上游同步冲突，需人工处理"
           EXISTING="$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')"
           if [ -n "$EXISTING" ]; then
             echo "已有未关闭的冲突 Issue #$EXISTING，跳过创建。"
-          else
-            gh issue create \
-              --title "$TITLE" \
-              --body "定时同步上游时发生冲突，已自动回滚，仓库仍保持同步前状态。
-
-上游地址：\`${{ steps.up.outputs.url }}\`
-上游分支：\`${{ steps.up.outputs.branch }}\`
-上游来源：${{ steps.up.outputs.source }}
-
-处理方式：本地执行 \`./sync-upstream.sh\` 解决冲突后推送，处理完关闭本 Issue。"
+            exit 0
           fi
+          BODY="$(printf '定时同步上游时发生冲突，已自动回滚，仓库保持同步前状态。\n\n上游地址：`%s`\n上游分支：`%s`\n上游来源：%s\n\n处理方式：本地执行 `./sync-upstream.sh` 解决冲突后推送，处理完关闭本 Issue。' "$UP_URL" "$UP_BRANCH" "$UP_SOURCE")"
+          gh issue create --title "$TITLE" --body "$BODY"
 
       - name: Keep schedule alive
         run: |
@@ -161,15 +155,17 @@ jobs:
           if [ "$NEED" = "1" ]; then
             printf '%s\n' "$TODAY" > "$FILE"
             git add "$FILE"
-            git commit -m "chore: keep scheduled sync enabled" || exit 0
-            git push origin HEAD:main
-            echo "已刷新心跳文件，避免 GitHub 因 60 天无活动停用定时任务。"
+            if git commit -m "chore: keep scheduled sync enabled"; then
+              git push origin HEAD:main
+              echo "已刷新心跳文件，避免 GitHub 因 60 天无活动停用定时任务。"
+            fi
           else
             echo "心跳仍在有效期内。"
           fi
 
       - name: Summary
         run: |
+          VERSION="$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])" 2>/dev/null || echo unknown)"
           {
             echo "## 同步结果"
             echo ""
@@ -179,5 +175,5 @@ jobs:
             echo "| 上游地址 | \`${{ steps.up.outputs.url }}\` |"
             echo "| 上游分支 | \`${{ steps.up.outputs.branch }}\` |"
             echo "| 结果 | ${{ steps.sync.outputs.status }} |"
-            echo "| 当前版本 | \`$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])" 2>/dev/null || echo unknown)\` |"
+            echo "| 技能版本 | \`$VERSION\` |"
           } >> "$GITHUB_STEP_SUMMARY"
